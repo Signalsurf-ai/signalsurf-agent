@@ -18,6 +18,14 @@ When writing, reviewing or rewriting copy, read [Writing](../writing/SKILL.md) a
 5. External sends, paid setup, and consequential lifecycle actions obey their confirmation boundary. Never claim payment, provisioning, readiness, or delivery from an earlier planning result.
 6. Keep Campaign configuration/history in the resource; write hypotheses, experiment design, evidence, conclusions, and next action to the Project Thread.
 
+## Connected sequencers
+
+Use the live tool schema to discover the actions available to this host. For HeyReach or Instantly, resolve the owning connection and external campaign, then read the bound SignalSurf Campaign in Prepare. An authorized Project can create a connected draft or bind an existing campaign when its tools expose those actions. Preserve both IDs. Configuration and progress use the SignalSurf ID. Enrolling selected Records or Sheet rows uses the provider campaign ID, its connection, and the assigned LinkedIn sender for HeyReach.
+
+Read the current revision and editable fields before changing the sequence. Use a returned append target for the first step or an open branch. On older hosts, an empty HeyReach sequence starts at `root`; an empty Instantly sequence starts at `0`. Review prepared content, enrollment and launch separately. When background work needs member approval, return the exact proposed action to the foreground conversation for its native confirmation. Reconcile a pending or unknown operation before retrying it.
+
+Read participant outcomes, Campaign progress and authorized replies separately. A completed sequence may have no reply. Preserve the provider's reported totals alongside any conflicting participant events. Only calculate a reply rate from unique respondents and a known contacted population with the same scope. Use a synchronized inbound message and its original connection for a reply. A returned conversation can contain private history from outside the Campaign.
+
 ## Message conditions
 
 - Read the live authoring schema and existing Campaign before changing a condition. Supported message `sendIf` values are `always` (no additional no-reply gate for the step) and `no_reply` (only if the contact has not replied). Campaign reply-stop rules still apply to the sequence.
