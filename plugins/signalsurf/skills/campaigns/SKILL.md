@@ -26,6 +26,10 @@ Read the current revision and editable fields before changing the sequence. Use 
 
 Read participant outcomes, Campaign progress and authorized replies separately. A completed sequence may have no reply. Preserve the provider's reported totals alongside any conflicting participant events. Only calculate a reply rate from unique respondents and a known contacted population with the same scope. Use a synchronized inbound message and its original connection for a reply. A returned conversation can contain private history from outside the Campaign.
 
+When the live `campaign_query.get` schema offers `provider_messages`, use that view to read sent messages and replies together. Use `provider_replies` for incoming messages. Follow the returned cursor. Report the provider send time when present and label an unknown send time explicitly. A local sync time records when the workspace observed the message.
+
+If a send returns an uncertain result, check the original provider thread and the workspace receipt before another send. A matching provider message ID confirms the original dispatch. Keep unassigned private messages outside shared Campaign results.
+
 ## Message conditions
 
 - Read the live authoring schema and existing Campaign before changing a condition. Supported message `sendIf` values are `always` (no additional no-reply gate for the step) and `no_reply` (only if the contact has not replied). Campaign reply-stop rules still apply to the sequence.
