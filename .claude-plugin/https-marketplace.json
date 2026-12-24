@@ -11,8 +11,8 @@
       "name": "signalsurf",
       "source": {
         "source": "archive",
-        "url": "https://github.com/Signalsurf-ai/signalsurf-agent/releases/download/v0.13.0/signalsurf-0.13.0.zip",
-        "sha256": "fe46fdb86e9b8fd35b91055073d759d93259f1d4314212a36b33857870d7084b"
+        "url": "https://github.com/Signalsurf-ai/signalsurf-agent/releases/download/v0.13.1/signalsurf-0.13.1.zip",
+        "sha256": "df3451df24349c16577f351296b73649966faa3ff8898a2a3a15b846ea4d392f"
       },
       "description": "Access your Signalsurf workspace, Projects, and product tools from Claude.",
       "hooks": {
