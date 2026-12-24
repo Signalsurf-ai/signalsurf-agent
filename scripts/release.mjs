@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { check, ROOT, PLUGIN, SEMVER, versionAdvance } from "./check.mjs"
+import { check, CLAUDE_HOOKS, ROOT, PLUGIN, SEMVER, versionAdvance } from "./check.mjs"
 import { checkAgentContract } from "./check-agent-contract.mjs"
-import { zip } from "./zip.mjs"
+import { zip } from "../plugins/signalsurf/scripts/zip.mjs"
 
 export const REPO = "Signalsurf-ai/signalsurf-agent"
 const SHA = /^[a-f0-9]{40}$/
@@ -43,7 +43,7 @@ export function build(candidate, root = ROOT) {
   const plugin = tree.filter(file => file.name.startsWith(`${PLUGIN}/`)).map(file => ({ ...file, name: file.name.slice(PLUGIN.length + 1) }))
   const version = JSON.parse(plugin.find(file => file.name === "plugin.json").bytes).version
   const tag = `v${version}`, archiveName = `signalsurf-${version}.zip`, archive = zip(plugin)
-  const marketplace = jsonBytes({ name: "signalsurf", owner: { name: "Signalsurf" }, metadata: { description: "Access Signalsurf from Claude" }, plugins: [{ name: "signalsurf", source: { source: "archive", url: `https://github.com/${REPO}/releases/download/${tag}/${archiveName}`, sha256: digest(archive) }, description: "Access your Signalsurf workspace, Projects, and product tools from Claude." }] })
+  const marketplace = jsonBytes({ name: "signalsurf", owner: { name: "Signalsurf" }, metadata: { description: "Access Signalsurf from Claude" }, plugins: [{ name: "signalsurf", source: { source: "archive", url: `https://github.com/${REPO}/releases/download/${tag}/${archiveName}`, sha256: digest(archive) }, description: "Access your Signalsurf workspace, Projects, and product tools from Claude.", hooks: CLAUDE_HOOKS }] })
   const assets = new Map([[archiveName, archive], ["marketplace.json", marketplace], ["SHA256SUMS", Buffer.from(`${digest(archive)}  ${archiveName}\n`)]])
   const plan = { format: 1, repository: REPO, version, tag, candidate, ...(product ? { product } : {}), plugin_tree: git(root, ["rev-parse", `${candidate}:${PLUGIN}`]).toString().trim(), assets: Object.fromEntries([...assets].map(([name, bytes]) => [name, { sha256: digest(bytes), size: bytes.length }])) }
   assets.set("release.json", jsonBytes(plan))
@@ -89,7 +89,7 @@ function assertForwardVersion(plan, state) {
   if (!SEMVER.test(state.active_version ?? "") || (state.active_version !== plan.version && !versionAdvance(state.active_version, plan.version))) throw new Error("prepared version is older than the active package or current version is unknown; prepare a forward patch")
 }
 
-function assertCommittedCatalog(built) {
+export function assertCommittedCatalog(built) {
   if (!Buffer.isBuffer(built.committedCatalog) || !built.committedCatalog.equals(built.assets.get("marketplace.json"))) throw new Error("committed HTTPS catalog does not match the generated release catalog; commit marketplace.json as .claude-plugin/https-marketplace.json and prepare the final candidate")
 }
 
@@ -306,7 +306,7 @@ export function githubRemote(directory, { execute = execFileSync } = {}) {
 async function main() {
   const [command, ...args] = process.argv.slice(2), options = {}
   if (["--help", "help"].includes(command)) {
-    console.log("prepare --candidate SHA --out DIR\nverify|inspect --dir DIR [--candidate SHA]\nstage|activate --dir DIR --candidate SHA --notes-file FILE --authorize Signalsurf-ai/signalsurf-agent@vVERSION\nrevise --dir DIR --candidate SHA --previous-candidate SHA --notes-file FILE --authorize Signalsurf-ai/signalsurf-agent@vVERSION")
+    console.log("check-catalog --candidate SHA\nprepare --candidate SHA --out DIR\nverify|inspect --dir DIR [--candidate SHA]\nstage|activate --dir DIR --candidate SHA --notes-file FILE --authorize Signalsurf-ai/signalsurf-agent@vVERSION\nrevise --dir DIR --candidate SHA --previous-candidate SHA --notes-file FILE --authorize Signalsurf-ai/signalsurf-agent@vVERSION")
     return
   }
   for (let index = 0; index < args.length; index += 2) {
@@ -314,6 +314,12 @@ async function main() {
     const name = args[index].slice(2)
     if (name in options) throw new Error("duplicate release argument")
     options[name] = args[index + 1]
+  }
+  if (command === "check-catalog") {
+    const built = build(options.candidate)
+    assertCommittedCatalog(built)
+    console.log(`Verified the complete HTTPS catalog for ${built.plan.tag}`)
+    return
   }
   if (command === "prepare") {
     if (!options.candidate || !options.out) throw new Error("prepare requires --candidate <full SHA> --out <new directory>")

@@ -11,10 +11,28 @@
       "name": "signalsurf",
       "source": {
         "source": "archive",
-        "url": "https://github.com/Signalsurf-ai/signalsurf-agent/releases/download/v0.10.1/signalsurf-0.10.1.zip",
-        "sha256": "2bec0737f889f792480d176468d16a24902e75790b9264a34447293dfb86d1da"
+        "url": "https://github.com/Signalsurf-ai/signalsurf-agent/releases/download/v0.13.0/signalsurf-0.13.0.zip",
+        "sha256": "fe46fdb86e9b8fd35b91055073d759d93259f1d4314212a36b33857870d7084b"
       },
-      "description": "Access your Signalsurf workspace, Projects, and product tools from Claude."
+      "description": "Access your Signalsurf workspace, Projects, and product tools from Claude.",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "matcher": "^mcp__plugin_signalsurf_signalsurf__[A-Za-z0-9_-]+$",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "node",
+                "args": [
+                  "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-current.mjs",
+                  "--before-tool"
+                ],
+                "timeout": 12
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

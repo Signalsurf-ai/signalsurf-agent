@@ -3,8 +3,8 @@
   "provenance": {
     "kind": "published-agent-contract",
     "url": "https://www.signalsurf.ai/.well-known/signalsurf-agent-contract.json",
-    "snapshotDigest": "3c64402e1cc8a721aa695bd4e7010ce4c2ac85bd77641e9cf9abcca8e48864e1",
-    "observedAt": "2026-11-22",
+    "snapshotDigest": "cadaf665e108e149d243c28b64a4ebe01baaa2446bd7db5ba7976ec2471701e5",
+    "observedAt": "2026-12-24",
     "scope": "Names and actions projected from the public canonical snapshot plus separately observed served read/write partitions. Not live input validation or an execution assertion."
   },
   "capabilities": {
@@ -26,53 +26,6 @@
       "actions": [
         "research_progress",
         "status"
-      ]
-    },
-    "inbound_query": {
-      "actions": [
-        "sites",
-        "site",
-        "inquiries",
-        "inquiry",
-        "inquiry_history",
-        "review_policy",
-        "analytics",
-        "traffic_performance",
-        "analytics_drilldown",
-        "evidence_runs",
-        "usage",
-        "visibility_portfolios",
-        "visibility_runs",
-        "visibility_preflight",
-        "visibility_run",
-        "visibility_cell",
-        "visibility_report",
-        "crawler_observations",
-        "crawler_health",
-        "compare_visibility",
-        "identity_configuration",
-        "identity_assertions",
-        "identity_assertion",
-        "maintenance_jobs"
-      ]
-    },
-    "inbound_manage": {
-      "actions": [
-        "site",
-        "inquiry",
-        "next_action",
-        "review_policy",
-        "usage_policy",
-        "verify_site",
-        "purge_site",
-        "run_evidence",
-        "visibility_portfolio",
-        "visibility_run",
-        "visibility_advance",
-        "visibility_extract",
-        "visibility_adjudication",
-        "identity_review",
-        "queue_maintenance"
       ]
     },
     "onboarding_manage": {
@@ -97,6 +50,12 @@
         "save"
       ]
     },
+    "dashboard_trash": {
+      "actions": [
+        "delete",
+        "restore"
+      ]
+    },
     "project_query": {
       "actions": [
         "list",
@@ -116,7 +75,8 @@
         "member",
         "access",
         "post_channel_message",
-        "post_conversation_message"
+        "post_conversation_message",
+        "delete_message"
       ]
     },
     "routine_query": {
@@ -201,7 +161,8 @@
       "actions": [
         "list",
         "get",
-        "import_candidates"
+        "import_candidates",
+        "crm_syncs"
       ]
     },
     "object_manage": {
@@ -210,7 +171,9 @@
         "update_metadata",
         "update_schema",
         "patch_schema",
-        "apply_template"
+        "apply_template",
+        "enable_crm_sync",
+        "disable_crm_sync"
       ]
     },
     "object_templates": {
@@ -337,13 +300,18 @@
       "actions": [
         "diagnostics",
         "list",
-        "get"
+        "get",
+        "sequencer_campaigns",
+        "sequencer_senders",
+        "sequencer_enrollments"
       ]
     },
     "campaign_manage": {
       "actions": [
         "create",
-        "manage"
+        "manage",
+        "sequencer_enroll",
+        "sequencer_stop"
       ]
     },
     "listening_query": {
@@ -385,7 +353,6 @@
     },
     "engagement_manage": {
       "actions": [
-        "inbox_conversation",
         "transition_follow_up"
       ]
     },
@@ -396,10 +363,29 @@
         "get"
       ]
     },
+    "ads_query": {
+      "actions": [
+        "drafts",
+        "delivery",
+        "receipt",
+        "audience",
+        "leads",
+        "performance",
+        "preview"
+      ]
+    },
+    "ads_manage": {
+      "actions": [
+        "save",
+        "deliver",
+        "sync"
+      ]
+    },
     "content_query": {
       "actions": [
         "diagnostics",
         "accounts",
+        "mentions",
         "posts",
         "settings",
         "analyze"
@@ -560,7 +546,11 @@
         "accounts",
         "permissions",
         "account_settings",
-        "linkedin_recent"
+        "linkedin_recent",
+        "ai_route",
+        "ai_route_models",
+        "api_keys",
+        "test_provider_key"
       ]
     },
     "sender_query": {
@@ -589,6 +579,7 @@
       "actions": [
         "purchase_services",
         "warmup_allocations",
+        "marketing_sender",
         "create_mailboxes",
         "set_domain_autorenew",
         "save_group",
@@ -617,7 +608,9 @@
         "connect_account",
         "sync_account",
         "disconnect_account",
-        "account_settings"
+        "account_settings",
+        "set_ai_route",
+        "clear_ai_route"
       ]
     },
     "skill_query": {
@@ -786,7 +779,8 @@
         "voice_update_number",
         "voice_cancel_rental",
         "voice_cancel_order",
-        "update_settings"
+        "update_settings",
+        "marketing_sender"
       ]
     }
   }

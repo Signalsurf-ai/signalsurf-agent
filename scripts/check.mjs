@@ -1,6 +1,8 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs"
 import { execFileSync } from "node:child_process"
 import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import { passiveSkillFile } from "../plugins/signalsurf/scripts/ensure-current.mjs"
 import { fileURLToPath } from "node:url"
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -11,6 +13,17 @@ const WRITING_REFERENCES = ["core", "voice", "email-outreach", "follow-up", "ema
 export const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const REPOSITORY = "https://github.com/Signalsurf-ai/signalsurf-agent"
 const MCP = "https://mcp.signalsurf.ai/mcp"
+export const CLAUDE_HOOKS = {
+  PreToolUse: [{
+    matcher: "^mcp__plugin_signalsurf_signalsurf__[A-Za-z0-9_-]+$",
+    hooks: [{
+      type: "command",
+      command: "node",
+      args: ["${CLAUDE_PLUGIN_ROOT}/scripts/ensure-current.mjs", "--before-tool"],
+      timeout: 12,
+    }],
+  }],
+}
 const ROOT_ENTRIES = new Set([".agents", ".claude-plugin", ".cursor-plugin", ".github", ".gitignore", ".gitattributes", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "GETTING_STARTED.md", "LICENSE", "NOTICE", "README.md", "SECURITY.md", "docs", "evals", "scripts", "tests", "package.json", "package-lock.json", "plugins"])
 const PUBLIC_EVAL_FILES = new Set(["README.md", "check.mjs", "contracts.mjs", "capability-fixture.json", "reading-paths.json", "routing-cases.json", "trial-receipt.example.json", "worked-examples.json"])
 const PUBLIC_EVAL_FIELDS = new Map([
@@ -131,7 +144,8 @@ export function check(root = ROOT, { catalog = true } = {}) {
     }
     if (file.startsWith(`${PLUGIN}/`)) {
       const local = file.slice(PLUGIN.length + 1)
-      if (!/^(?:LICENSE|NOTICE|README\.md|plugin\.json|mcp\.json|\.mcp\.json|\.(?:claude|codex|cursor)-plugin\/plugin\.json|scripts\/ensure-current\.mjs|assets\/icon\.png|skills\/[a-z-]+\/(?:SKILL\.md|agents\/openai\.yaml|assets\/icon\.png|references\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.md))$/.test(local)) problem(file, "unexpected plugin file")
+      if (local.startsWith("skills/") && local.endsWith(".md") && !passiveSkillFile(local, contents.get(file))) problem(file, "Skill requires non-executable guidance and name/description metadata only")
+      if (!/^(?:LICENSE|NOTICE|README\.md|plugin\.json|mcp\.json|\.mcp\.json|\.(?:claude|codex|cursor)-plugin\/plugin\.json|scripts\/(?:ensure-current|zip)\.mjs|assets\/icon\.png|skills\/[a-z-]+\/(?:SKILL\.md|agents\/openai\.yaml|assets\/icon\.png|references\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.md))$/.test(local)) problem(file, "unexpected plugin file")
     }
   }
   for (const [name, fields] of PUBLIC_EVAL_FIELDS) {
@@ -155,6 +169,7 @@ export function check(root = ROOT, { catalog = true } = {}) {
       const skills = Array.isArray(manifest.skills) ? manifest.skills : [manifest.skills]
       if (skills.length !== 1 || !["./skills", "./skills/"].includes(skills[0])) problem(file, "wrong Skills path")
     }
+    if (manifest.extensions?.["com.openai"]?.hooks !== undefined) problem(file, "unexpected portable executable hook")
     const interfaces = [manifest, manifest.interface, manifest.extensions?.["com.openai"]?.interface].filter(Boolean)
     for (const fields of interfaces) for (const field of ["logo", "composerIcon"]) {
       if (!fields[field]) continue
@@ -175,9 +190,11 @@ export function check(root = ROOT, { catalog = true } = {}) {
     const manifest = json(file), entry = manifest?.plugins?.[0]
     if (!manifest) continue
     if (manifest.name !== "signalsurf" || manifest.plugins?.length !== 1 || entry?.name !== "signalsurf" || (typeof entry.source === "string" ? entry.source : entry.source?.path) !== expected) problem(file, "marketplace must resolve the canonical plugin")
+    if (file === ".claude-plugin/marketplace.json" && !isDeepStrictEqual(entry?.hooks, CLAUDE_HOOKS)) problem(file, "unexpected marketplace executable hook")
   }
   if (catalog) {
     const file = ".claude-plugin/https-marketplace.json", manifest = json(file), entry = manifest?.plugins?.[0]
+    if (entry?.hooks !== undefined && !isDeepStrictEqual(entry.hooks, CLAUDE_HOOKS)) problem(file, "unexpected archive executable hook")
     if (manifest && (manifest.name !== "signalsurf" || manifest.plugins?.length !== 1 || entry?.name !== "signalsurf" || entry.source?.source !== "archive" || !/^https:\/\/github\.com\/Signalsurf-ai\/signalsurf-agent\/releases\/download\/v(\d+\.\d+\.\d+)\/signalsurf-\1\.zip$/.test(entry.source?.url ?? "") || !/^[a-f0-9]{64}$/.test(entry.source?.sha256 ?? ""))) problem(file, "invalid immutable HTTPS archive source")
   }
   let license

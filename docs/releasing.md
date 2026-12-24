@@ -94,7 +94,15 @@ node scripts/release.mjs prepare --candidate <full-candidate-B-SHA> --out <new-d
 node scripts/release.mjs verify --candidate <full-candidate-B-SHA> --dir <directory-B>
 ```
 
-Both plugin trees and the regenerated catalog must agree. Publish B with its own
+Both plugin trees and the regenerated catalog must agree. Run
+`node scripts/release.mjs check-catalog --candidate <full-candidate-B-SHA>`
+before opening the PR. Both required package checks rebuild and compare the
+catalog, including the exact version, archive digest and pre-call hook. Keep
+that hook only in the two Claude Code marketplace entries. The portable package
+must remain usable without it. A changed program or host configuration requires
+a host update. The daily compatibility check also verifies public archive bytes.
+
+Publish B with its own
 receipt, not A's relabeled receipt. Staging validates the committed catalog byte
 for byte before remote operations. A stale URL or hash blocks publication.
 

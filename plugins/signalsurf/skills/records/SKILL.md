@@ -9,7 +9,7 @@ Before every request using this Skill, follow [version check and automatic updat
 
 Records hold durable identity-resolved CRM facts; [Sheets](../sheets/SKILL.md) hold flexible operational rows. Resolve the collection with `object_query`, then exact targets with `record_query` or `list_query`; never guess IDs. A collection schema is not a Record read. Reuse canonical `objectId`/`recordId`; never reinterpret them as Sheet `tableId`/`itemId`.
 
-1. Inspect current state before consequential updates; preserve unrelated fields. Use `object_manage` for collection/schema work, `record_manage` for entity changes, and `list_manage`/`list_membership` for audience configuration or membership. Supplied facts and deterministic edits use ordinary updates, without research or Enrich.
+1. Check the current state before consequential updates and preserve unrelated fields. Use `object_manage` for collection/schema work, `record_manage` for entity changes, and `list_manage`/`list_membership` for audience configuration or membership. For an inline `item_ref` field in `record_manage` create or update, pass the verified Record UUID from the field’s target collection. Use names and domains for lookup. If the target is uncertain, omit the field and report the unresolved link. Supplied facts and deterministic edits use ordinary updates, without research or Enrich.
 2. Carry the selected work `projectId` on business mutations independently of Commons placement or Thread writeback; schema administration follows native action scope. Keep routine edits in Record history. Shared writeback follows the operating contract only when material or explicitly requested.
 3. Read back the changed identities, fields, membership or native state before reporting completion.
 

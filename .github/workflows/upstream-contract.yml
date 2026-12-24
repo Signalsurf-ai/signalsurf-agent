@@ -20,3 +20,13 @@ jobs:
         with:
           node-version: 24
       - run: npm run check:upstream
+      - name: Verify the active public download against the committed plugin
+        if: ${{ !cancelled() }}
+        run: |
+          node scripts/release.mjs check-catalog --candidate "$(git rev-parse HEAD)"
+          catalog=.claude-plugin/https-marketplace.json
+          url=$(jq -er '.plugins[0].source.url' "$catalog")
+          digest=$(jq -er '.plugins[0].source.sha256' "$catalog")
+          archive="$RUNNER_TEMP/signalsurf.zip"
+          curl --fail --silent --show-error --location --proto '=https' --max-redirs 2 --max-time 30 --max-filesize 8650752 --output "$archive" "$url"
+          printf '%s  %s\n' "$digest" "$archive" | sha256sum --check

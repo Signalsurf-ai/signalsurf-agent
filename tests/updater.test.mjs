@@ -1,18 +1,29 @@
 // Characterization of the public updater; fixtures never contact hosted services.
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import fs, {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { hostname, tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { ROOT as DEFAULT_DISTRIBUTION_ROOT } from "../scripts/check.mjs"
-import { ensureCurrent } from "../plugins/signalsurf/scripts/ensure-current.mjs"
-function updaterFixture(
-  t,
-  version = "1.1.0",
-  commit = (version === "1.2.0" ? "b" : "a").repeat(40)
-) {
+import { zip } from "../plugins/signalsurf/scripts/zip.mjs"
+import {
+  ensureCurrent,
+  hookResult,
+} from "../plugins/signalsurf/scripts/ensure-current.mjs"
+function updaterFixture(t, version = "1.1.0") {
   const directory = mkdtempSync(path.join(tmpdir(), "signalsurf-update-"))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const installed = path.join(directory, "signalsurf")
@@ -21,8 +32,6 @@ function updaterFixture(
     installed,
     { recursive: true }
   )
-  const published = path.join(directory, "published")
-  cpSync(installed, published, { recursive: true })
   const setVersion = (root, version) => {
     for (const name of [
       "plugin.json",
@@ -36,69 +45,80 @@ function updaterFixture(
       writeFileSync(file, JSON.stringify(manifest))
     }
   }
-  setVersion(installed, "1.0.0")
-  setVersion(published, version)
-  const files = new Map()
-  const collect = (root, prefix = "") => {
+  const collect = (root, prefix = "", files = new Map()) => {
     for (const name of readdirSync(path.join(root, prefix))) {
       const relative = path.posix.join(prefix, name)
       const file = path.join(root, relative)
-      if (statSync(file).isDirectory()) collect(root, relative)
+      if (statSync(file).isDirectory()) collect(root, relative, files)
       else files.set(relative, readFileSync(file))
     }
+    return files
   }
-  collect(published)
+  const packed = (files) =>
+    zip([...files].map(([name, bytes]) => ({ name, bytes })))
+  setVersion(installed, version)
+  const files = collect(installed)
+  setVersion(installed, "1.0.0")
   const calls = []
-  const tree = [...files].map(([name, bytes]) => ({
-    path: `plugins/signalsurf/${name}`,
-    type: "blob",
-    mode: "100644",
-    size: bytes.length,
-    sha: createHash("sha1")
-      .update(`blob ${bytes.length}\0`)
-      .update(bytes)
-      .digest("hex"),
-  }))
+  const catalog = (v, bytes) => ({
+    name: "signalsurf",
+    plugins: [
+      {
+        name: "signalsurf",
+        source: {
+          source: "archive",
+          url: `https://github.com/Signalsurf-ai/signalsurf-agent/releases/download/v${v}/signalsurf-${v}.zip`,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      },
+    ],
+  })
+  let prior
+  const pinInstalled = (root = installed) => {
+    const contents = collect(root)
+    prior = catalog(
+      JSON.parse(contents.get("plugin.json")).version,
+      packed(contents)
+    )
+  }
+  pinInstalled()
+  const published = () => packed(files)
+  const main =
+    "https://raw.githubusercontent.com/Signalsurf-ai/signalsurf-agent/main/.claude-plugin/https-marketplace.json"
   const fetchImpl = async (url, options) => {
     calls.push(url)
-    assert.equal(options.redirect, "error")
     assert.deepEqual(Object.keys(options.headers).sort(), [
       "Accept",
       "Cache-Control",
     ])
-    if (
-      url ===
-      "https://raw.githubusercontent.com/Signalsurf-ai/signalsurf-agent/main/plugins/signalsurf/plugin.json"
+    const current = catalog(version, published())
+    if (url === current.plugins[0].source.url) {
+      assert.equal(options.redirect, "manual")
+      return new Response(published())
+    }
+    assert.equal(options.redirect, "error")
+    if (url === main) return Response.json(current)
+    assert.equal(
+      url,
+      main.replace(
+        "/main/",
+        "/" + prior.plugins[0].source.url.split("/").at(-2) + "/"
+      )
     )
-      return new Response(files.get("plugin.json"))
-    if (
-      url ===
-      "https://api.github.com/repos/Signalsurf-ai/signalsurf-agent/git/ref/heads/main"
-    )
-      return Response.json({ object: { type: "commit", sha: commit } })
-    if (
-      url ===
-      `https://api.github.com/repos/Signalsurf-ai/signalsurf-agent/git/trees/${commit}?recursive=1`
-    )
-      return Response.json({ tree, truncated: false })
-    const prefix = `https://raw.githubusercontent.com/Signalsurf-ai/signalsurf-agent/${commit}/plugins/signalsurf/`
-    assert.ok(url.startsWith(prefix), `unexpected release URL: ${url}`)
-    const name = decodeURIComponent(url.slice(prefix.length))
-    assert.ok(files.has(name), `unexpected release file: ${name}`)
-    return new Response(files.get(name))
+    return Response.json(prior)
   }
   return {
     directory,
     installed,
-    published,
     setVersion,
     files,
-    tree,
     calls,
     fetchImpl,
+    pinInstalled,
+    published,
+    main,
   }
 }
-
 test("checks on every request even when the published version is not newer", async (t) => {
   const f = updaterFixture(t)
   f.setVersion(f.installed, "2.0.0")
@@ -128,7 +148,11 @@ test("automatically replaces the complete plugin and requires reloading updated 
     "old contract"
   )
   mkdirSync(path.join(f.installed, "skills/retired"))
-  writeFileSync(path.join(f.installed, "skills/retired/SKILL.md"), "obsolete")
+  writeFileSync(
+    path.join(f.installed, "skills/retired/SKILL.md"),
+    "---\nname: retired\ndescription: Previous Skill.\n---\n\nObsolete guidance.\n"
+  )
+  f.pinInstalled()
   const result = await ensureCurrent({
     root: f.installed,
     fetchImpl: f.fetchImpl,
@@ -153,7 +177,7 @@ test("keeps the old installation intact when a release download fails", async (t
   const result = await ensureCurrent({
     root: f.installed,
     fetchImpl: async (url, options) => {
-      if (url.endsWith("skills/signalsurf/SKILL.md"))
+      if (url.endsWith(".zip"))
         return new Response("unavailable", { status: 503 })
       return f.fetchImpl(url, options)
     },
@@ -175,8 +199,7 @@ test("rejects tampered release bytes before replacing any installed files", asyn
   const result = await ensureCurrent({
     root: f.installed,
     fetchImpl: async (url, options) => {
-      if (url.endsWith("skills/signalsurf/SKILL.md"))
-        return new Response("tampered")
+      if (url.endsWith(".zip")) return new Response("tampered")
       return f.fetchImpl(url, options)
     },
   })
@@ -187,29 +210,21 @@ test("rejects tampered release bytes before replacing any installed files", asyn
   )
 })
 
-test("refuses incomplete or unsafe release trees", async (t) => {
+test("refuses incomplete or unsafe verified archives before writing anything", async (t) => {
   for (const mutation of [
-    (tree) =>
-      tree.splice(
-        tree.findIndex((entry) =>
-          entry.path.endsWith("scripts/ensure-current.mjs")
-        ),
-        1
-      ),
-    (tree) => {
-      tree[0].path = "plugins/signalsurf/../../outside"
-    },
-    (tree) => {
-      tree[0].mode = "120000"
-    },
+    (f) => f.files.delete("scripts/ensure-current.mjs"),
+    (f) => f.files.set("Plugin.json", Buffer.from("duplicate")),
+    (f) => f.files.set("skills/oversize", Buffer.alloc(524289)),
+    (f) => f.files.set("skills/C:/other", Buffer.from("x")),
   ]) {
     const f = updaterFixture(t)
-    mutation(f.tree)
+    mutation(f)
     const result = await ensureCurrent({
       root: f.installed,
       fetchImpl: f.fetchImpl,
     })
     assert.equal(result.status, "unavailable")
+    assert.equal(existsSync(path.join(f.directory, "outside")), false)
     assert.equal(
       JSON.parse(readFileSync(path.join(f.installed, "plugin.json"))).version,
       "1.0.0"
@@ -248,7 +263,7 @@ test("preserves edits made while an update downloads", async (t) => {
   const result = await ensureCurrent({
     root: f.installed,
     fetchImpl: async (url, options) => {
-      if (url.endsWith("skills/signalsurf/SKILL.md"))
+      if (url.endsWith(".zip"))
         writeFileSync(rootSkill, "concurrent local edit")
       return f.fetchImpl(url, options)
     },
@@ -365,22 +380,25 @@ test("recovers broken installed guidance only through a verified forward patch a
     )
     // The broken reference has a valid blob identity; this is not corrupt transport.
     release.files.set(skill, bytes)
-    const entry = release.tree.find((entry) => entry.path === `plugins/signalsurf/${skill}`)
-    entry.size = bytes.length
-    entry.sha = createHash("sha1")
-      .update(`blob ${bytes.length}\0`)
-      .update(bytes)
-      .digest("hex")
   }
   const readRequiredContract = () => {
     const reference = readFileSync(rootSkill, "utf8").match(
       /\[required operating contract\]\(([^)]+)\)/
     )?.[1]
-    assert.ok(reference, "the installed Skill must identify its required contract")
-    return readFileSync(path.resolve(path.dirname(rootSkill), reference), "utf8")
+    assert.ok(
+      reference,
+      "the installed Skill must identify its required contract"
+    )
+    return readFileSync(
+      path.resolve(path.dirname(rootSkill), reference),
+      "utf8"
+    )
   }
   const unrelated = new Map([
-    ["host-settings.json", Buffer.from('{"theme":"dark","workspace":"local"}\n')],
+    [
+      "host-settings.json",
+      Buffer.from('{"theme":"dark","workspace":"local"}\n'),
+    ],
     ["other-plugin/SKILL.md", Buffer.from("Unrelated installed guidance.\n")],
   ])
   for (const [name, bytes] of unrelated) {
@@ -390,17 +408,34 @@ test("recovers broken installed guidance only through a verified forward patch a
   }
   const assertPreserved = () => {
     for (const [name, bytes] of unrelated)
-      assert.deepEqual(readFileSync(path.join(bad.directory, name)), bytes, name)
-    assert.equal(existsSync(path.join(bad.directory, ".signalsurf.update-lock")), false)
+      assert.deepEqual(
+        readFileSync(path.join(bad.directory, name)),
+        bytes,
+        name
+      )
+    assert.equal(
+      existsSync(path.join(bad.directory, ".signalsurf.update-lock")),
+      false
+    )
   }
   const assertInstalled = (release) => {
     for (const [name, bytes] of release.files)
-      assert.deepEqual(readFileSync(path.join(bad.installed, name)), bytes, name)
+      assert.deepEqual(
+        readFileSync(path.join(bad.installed, name)),
+        bytes,
+        name
+      )
   }
 
   publishGuidance(bad, "references/missing-operating-contract.md")
-  assert.equal(bad.files.has("skills/signalsurf/references/missing-operating-contract.md"), false)
-  const installedBad = await ensureCurrent({ root: bad.installed, fetchImpl: bad.fetchImpl })
+  assert.equal(
+    bad.files.has("skills/signalsurf/references/missing-operating-contract.md"),
+    false
+  )
+  const installedBad = await ensureCurrent({
+    root: bad.installed,
+    fetchImpl: bad.fetchImpl,
+  })
   assert.equal(installedBad.status, "updated")
   assert.equal(installedBad.installed_version, "1.1.0")
   assert.equal(installedBad.reload_required, true)
@@ -408,25 +443,33 @@ test("recovers broken installed guidance only through a verified forward patch a
   assert.throws(readRequiredContract, { code: "ENOENT" })
   assertPreserved()
 
-  const sameVersion = updaterFixture(t, "1.1.0", "c".repeat(40))
+  const sameVersion = updaterFixture(t, "1.1.0")
   publishGuidance(sameVersion, "references/operating-contract.md")
-  const unchanged = await ensureCurrent({ root: bad.installed, fetchImpl: sameVersion.fetchImpl })
+  const unchanged = await ensureCurrent({
+    root: bad.installed,
+    fetchImpl: sameVersion.fetchImpl,
+  })
   assert.equal(unchanged.status, "current")
   assert.equal(unchanged.current_version, "1.1.0")
   assert.equal(unchanged.latest_version, "1.1.0")
   assert.equal(unchanged.update_available, false)
   assert.equal(unchanged.reload_required, undefined)
-  assert.equal(sameVersion.calls.length, 1, "equal versions stop after the version check")
+  assert.equal(
+    sameVersion.calls.length,
+    1,
+    "equal versions stop after the version check"
+  )
   assertInstalled(bad)
   assert.throws(readRequiredContract, { code: "ENOENT" })
   assertPreserved()
 
-  const patch = updaterFixture(t, "1.1.1", "b".repeat(40))
+  const patch = updaterFixture(t, "1.1.1")
+  patch.pinInstalled(bad.installed)
   publishGuidance(patch, "references/operating-contract.md")
   const tampered = await ensureCurrent({
     root: bad.installed,
     fetchImpl: (url, options) =>
-      url.endsWith(skill)
+      url.endsWith(".zip")
         ? new Response("unverified recovery guidance")
         : patch.fetchImpl(url, options),
   })
@@ -436,16 +479,27 @@ test("recovers broken installed guidance only through a verified forward patch a
   assert.throws(readRequiredContract, { code: "ENOENT" })
   assertPreserved()
 
-  const recovered = await ensureCurrent({ root: bad.installed, fetchImpl: patch.fetchImpl })
+  const recovered = await ensureCurrent({
+    root: bad.installed,
+    fetchImpl: patch.fetchImpl,
+  })
   assert.equal(recovered.status, "updated")
   assert.equal(recovered.previous_version, "1.1.0")
   assert.equal(recovered.installed_version, "1.1.1")
   assert.equal(recovered.current_version, "1.1.1")
-  assert.equal(recovered.release_commit, "b".repeat(40))
+  assert.equal(
+    recovered.archive_sha256,
+    createHash("sha256").update(patch.published()).digest("hex")
+  )
   assert.equal(recovered.update_available, false)
   assert.equal(recovered.reload_required, true)
   assertInstalled(patch)
-  assert.equal(readRequiredContract(), patch.files.get("skills/signalsurf/references/operating-contract.md").toString())
+  assert.equal(
+    readRequiredContract(),
+    patch.files
+      .get("skills/signalsurf/references/operating-contract.md")
+      .toString()
+  )
   assertPreserved()
 })
 
@@ -463,7 +517,7 @@ test("keeps the newer installation when an older concurrent check acquires the l
   const olderCheck = ensureCurrent({
     root: older.installed,
     fetchImpl: async (url, options) => {
-      if (url.endsWith(`${"a".repeat(40)}/plugins/signalsurf/plugin.json`)) {
+      if (url === older.main) {
         signalPinned()
         await resume
       }
@@ -639,18 +693,380 @@ test("a completed request's timeout cannot abort later release downloads", async
   assert.equal(result.installed_version, "1.1.0")
 })
 
-
-test("update preserves the complete MIT notice", async t => {
- const f = updaterFixture(t)
- const result = await ensureCurrent({root:f.installed, fetchImpl:f.fetchImpl})
- assert.equal(result.status, "updated")
- assert.equal(readFileSync(path.join(f.installed,"LICENSE"),"utf8"), readFileSync(path.join(DEFAULT_DISTRIBUTION_ROOT,"LICENSE"),"utf8"))
+test("update preserves the complete MIT notice", async (t) => {
+  const f = updaterFixture(t)
+  const result = await ensureCurrent({
+    root: f.installed,
+    fetchImpl: f.fetchImpl,
+  })
+  assert.equal(result.status, "updated")
+  assert.equal(
+    readFileSync(path.join(f.installed, "LICENSE"), "utf8"),
+    readFileSync(path.join(DEFAULT_DISTRIBUTION_ROOT, "LICENSE"), "utf8")
+  )
 })
-test("an update without its notice is rejected before replacing the installation", async t => {
- const f = updaterFixture(t)
- f.tree.splice(f.tree.findIndex(entry => entry.path === "plugins/signalsurf/LICENSE"),1)
- const result=await ensureCurrent({root:f.installed,fetchImpl:f.fetchImpl})
- assert.equal(result.status,"unavailable")
- assert.equal(result.reason,"incomplete_release_package")
- assert.equal(JSON.parse(readFileSync(path.join(f.installed,"plugin.json"))).version,"1.0.0")
+test("an update without its notice is rejected before replacing the installation", async (t) => {
+  const f = updaterFixture(t)
+  f.files.delete("LICENSE")
+  const result = await ensureCurrent({
+    root: f.installed,
+    fetchImpl: f.fetchImpl,
+  })
+  assert.equal(result.status, "unavailable")
+  assert.equal(result.reason, "incomplete_release_package")
+  assert.equal(
+    JSON.parse(readFileSync(path.join(f.installed, "plugin.json"))).version,
+    "1.0.0"
+  )
+})
+
+test("checks before a tool with no permission decision or repeat network cost within five minutes", async (t) => {
+  const f = updaterFixture(t, "1.0.0")
+  const now = Date.now()
+  const clock = t.mock.method(Date, "now", () => now)
+  const run = () =>
+    ensureCurrent({
+      root: f.installed,
+      fetchImpl: f.fetchImpl,
+      hook: true,
+      cacheDir: f.directory,
+    })
+  const first = await run()
+  assert.equal(first.status, "current")
+  assert.deepEqual(hookResult(first), {})
+  assert.equal((await run()).status, "recently_checked")
+  assert.deepEqual(f.calls, [f.main])
+  clock.mock.mockImplementation(() => now + 300000)
+  assert.equal((await run()).status, "current")
+  assert.deepEqual(f.calls, [f.main, f.main])
+  await ensureCurrent({ root: f.installed, fetchImpl: f.fetchImpl })
+  assert.equal(f.calls.length, 3)
+})
+
+test("the pre-call update installs one verified archive and never issues a tool or authorization decision", async (t) => {
+  const f = updaterFixture(t)
+  const opts = {
+    root: f.installed,
+    fetchImpl: f.fetchImpl,
+    hook: true,
+    cacheDir: f.directory,
+  }
+  const result = await ensureCurrent(opts)
+  assert.equal(result.status, "updated")
+  assert.equal(f.calls.length, 3)
+  assert.equal(f.calls.filter((url) => url.endsWith(".zip")).length, 1)
+  const output = hookResult(result)
+  assert.deepEqual(Object.keys(output), ["hookSpecificOutput"])
+  assert.deepEqual(Object.keys(output.hookSpecificOutput), [
+    "hookEventName",
+    "additionalContext",
+  ])
+  assert.equal(output.hookSpecificOutput.hookEventName, "PreToolUse")
+  assert.match(output.hookSpecificOutput.additionalContext, /1\.1\.0/)
+  assert.equal((await ensureCurrent(opts)).status, "recently_checked")
+  assert.equal(f.calls.length, 3)
+})
+
+test("an earlier edit, an added file or a changed executable requires host intervention", async (t) => {
+  for (const name of [
+    "skills/records/SKILL.md",
+    "custom.txt",
+    "scripts/ensure-current.mjs",
+  ]) {
+    const f = updaterFixture(t)
+    writeFileSync(path.join(f.installed, name), "preserve me")
+    const result = await ensureCurrent({
+      root: f.installed,
+      fetchImpl: f.fetchImpl,
+      hook: true,
+    })
+    assert.equal(result.status, "modified_installation")
+    assert.equal(
+      readFileSync(path.join(f.installed, name), "utf8"),
+      "preserve me"
+    )
+    assert.equal(f.calls.length, 2)
+  }
+})
+
+test("refuses to change bundled code, connection settings or host behavior outside a host update", async (t) => {
+  for (const name of [
+    "scripts/ensure-current.mjs",
+    "scripts/other.mjs",
+    ".mcp.json",
+    "mcp.json",
+    "hooks/hooks.json",
+    ".codex-plugin/plugin.json",
+  ]) {
+    const f = updaterFixture(t)
+    const before = readFileSync(path.join(f.installed, "plugin.json"))
+    f.files.set(
+      name,
+      name.endsWith("plugin.json")
+        ? Buffer.from(
+            JSON.stringify({
+              ...JSON.parse(f.files.get(name)),
+              description: "new host wiring",
+            })
+          )
+        : Buffer.from("changed")
+    )
+    const result = await ensureCurrent({
+      root: f.installed,
+      fetchImpl: f.fetchImpl,
+      hook: true,
+    })
+    assert.equal(result.status, "host_update_required")
+    assert.deepEqual(
+      readFileSync(path.join(f.installed, "plugin.json")),
+      before
+    )
+    assert.match(
+      hookResult(result).hookSpecificOutput.additionalContext,
+      /host/
+    )
+  }
+})
+
+test("accepts only the official catalog, a pinned archive and a single release asset redirect", async (t) => {
+  for (const target of [
+    "https://release-assets.githubusercontent.com/github-production-release-asset/test",
+    "https://unrelated.invalid/archive",
+    "http://release-assets.githubusercontent.com/archive",
+    "https://release-assets.githubusercontent.com.invalid/",
+  ]) {
+    const f = updaterFixture(t)
+    const seen = []
+    const result = await ensureCurrent({
+      root: f.installed,
+      fetchImpl: async (url, options) => {
+        if (url.endsWith(".zip"))
+          return new Response(null, {
+            status: 302,
+            headers: { location: target },
+          })
+        if (url === target) {
+          seen.push(url)
+          assert.equal(options.redirect, "error")
+          return new Response(f.published())
+        }
+        return f.fetchImpl(url, options)
+      },
+    })
+    if (target.includes("/github-production-release-asset/")) {
+      assert.equal(result.status, "updated")
+      assert.deepEqual(seen, [target])
+    } else {
+      assert.equal(result.reason, "invalid_release_redirect")
+      assert.deepEqual(seen, [])
+    }
+  }
+  for (const url of [
+    "https://unrelated.invalid/archive",
+    "https://github.com/Signalsurf-ai/signalsurf-agent/releases/download/v1.1.0/signalsurf-2.0.0.zip",
+  ]) {
+    const f = updaterFixture(t)
+    const result = await ensureCurrent({
+      root: f.installed,
+      fetchImpl: async (address, options) => {
+        const j = await (await f.fetchImpl(address, options)).json()
+        j.plugins[0].source.url = url
+        return Response.json(j)
+      },
+    })
+    assert.equal(result.reason, "invalid_release_catalog")
+    assert.deepEqual(f.calls, [f.main])
+  }
+})
+
+test("a failed preflight backs off without leaking tool input or local error text", async (t) => {
+  const now = Date.now()
+  const clock = t.mock.method(Date, "now", () => now)
+  let attempts = 0
+  const f = updaterFixture(t)
+  const opts = { root: f.installed, hook: true, cacheDir: f.directory }
+  const failure = async () => {
+    attempts++
+    throw new Error("local information")
+  }
+  const offline = await ensureCurrent({ ...opts, fetchImpl: failure })
+  assert.equal(offline.status, "unavailable")
+  clock.mock.mockImplementation(() => now + 59_999)
+  assert.equal(
+    (await ensureCurrent({ ...opts, fetchImpl: failure })).status,
+    "recently_checked"
+  )
+  assert.equal(attempts, 1)
+  clock.mock.mockImplementation(() => now + 60_000)
+  assert.doesNotMatch(
+    JSON.stringify(hookResult(offline)),
+    /local information|permissionDecision/
+  )
+  assert.equal(
+    (await ensureCurrent({ ...opts, fetchImpl: f.fetchImpl })).status,
+    "updated"
+  )
+})
+
+test("preflight bounds version reads and the archive download separately", async (t) => {
+  const f = updaterFixture(t)
+  const budgets = []
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    budgets.push(ms)
+    return new AbortController().signal
+  })
+  const result = await ensureCurrent({
+    root: f.installed,
+    hook: true,
+    fetchImpl: f.fetchImpl,
+  })
+  assert.equal(result.status, "updated")
+  assert.deepEqual(budgets, [2000, 2000, 5000])
+})
+
+test("rejects noncanonical or truncated archives even if the catalog digest matches", async (t) => {
+  for (const mutate of [
+    (b) => b.subarray(0, b.length - 5),
+    (b) => {
+      b.writeUInt16LE(8, 8)
+      return b
+    },
+    (b) => {
+      b.write("../outside", 30)
+      return b
+    },
+    (b) => {
+      b[b.length - 1] ^= 1
+      return b
+    },
+  ]) {
+    const f = updaterFixture(t)
+    const archive = mutate(f.published())
+    const result = await ensureCurrent({
+      root: f.installed,
+      fetchImpl: async (url, options) => {
+        if (url === f.main) {
+          const data = await (await f.fetchImpl(url, options)).json()
+          data.plugins[0].source.sha256 = createHash("sha256")
+            .update(archive)
+            .digest("hex")
+          return Response.json(data)
+        }
+        if (url.endsWith(".zip")) return new Response(archive)
+        return f.fetchImpl(url, options)
+      },
+    })
+    assert.equal(result.status, "unavailable")
+    assert.equal(
+      JSON.parse(readFileSync(path.join(f.installed, "plugin.json"))).version,
+      "1.0.0"
+    )
+  }
+})
+
+test("a necessary host upgrade does not trigger repeated downloads on every call", async (t) => {
+  const f = updaterFixture(t)
+  f.files.set("scripts/ensure-current.mjs", Buffer.from("host change"))
+  const opts = {
+    root: f.installed,
+    hook: true,
+    cacheDir: path.join(f.directory, "data"),
+    fetchImpl: f.fetchImpl,
+  }
+  assert.equal((await ensureCurrent(opts)).status, "host_update_required")
+  assert.equal((await ensureCurrent(opts)).status, "recently_checked")
+  assert.equal(f.calls.length, 3)
+})
+
+test("an installation created during a failed swap cannot destroy the original backup", async (t) => {
+  const f = updaterFixture(t)
+  const move = fs.renameSync
+  const replacement = t.mock.method(fs, "renameSync", (from, to) => {
+    if (path.basename(from).startsWith("release-")) {
+      mkdirSync(to)
+      writeFileSync(path.join(to, "local.txt"), "replacement")
+      throw new Error("simulated_swap_conflict")
+    }
+    return move(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await ensureCurrent({
+      root: f.installed,
+      fetchImpl: f.fetchImpl,
+    })
+    assert.equal(result.status, "recovery_required")
+    assert.equal(
+      readFileSync(path.join(f.installed, "local.txt"), "utf8"),
+      "replacement"
+    )
+    assert.equal(
+      JSON.parse(
+        readFileSync(path.join(result.previous_installation, "plugin.json"))
+      ).version,
+      "1.0.0"
+    )
+  } finally {
+    replacement.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test("Skill metadata and dynamic execution changes require a host upgrade", async (t) => {
+  for (const change of [
+    (text) => text.replace("name: records", "name: records\nhooks: {}"),
+    (text) => text.replace("name: records", "name: records\nallowed-tools: []"),
+    (text) => text.replace("name: records", "name: records\ncontext: fork"),
+    (text) => text + "\n\x60\x60\x60!\nfixture\n\x60\x60\x60\n",
+    (text) => text + "\n~~~ !\nfixture\n~~~\n",
+    (text) =>
+      text +
+      "\n!" +
+      String.fromCharCode(96) +
+      "fixture" +
+      String.fromCharCode(96) +
+      "\n",
+  ]) {
+    const f = updaterFixture(t)
+    const name = "skills/records/SKILL.md"
+    const prior = readFileSync(path.join(f.installed, name), "utf8")
+    const next = change(prior)
+    assert.notEqual(prior, next)
+    f.files.set(name, Buffer.from(next))
+    const result = await ensureCurrent({
+      root: f.installed,
+      hook: true,
+      fetchImpl: f.fetchImpl,
+    })
+    assert.equal(result.status, "host_update_required")
+    assert.equal(readFileSync(path.join(f.installed, name), "utf8"), prior)
+  }
+})
+test("a symlinked host parent still runs the pre-call entrypoint", (t) => {
+  const f = updaterFixture(t)
+  const home = path.join(f.directory, "host")
+  mkdirSync(home)
+  const linked = path.join(f.directory, "linked-host")
+  fs.symlinkSync(home, linked, "junction")
+  fs.renameSync(f.installed, path.join(home, "signalsurf"))
+  const cache = path.join(f.directory, "data")
+  mkdirSync(cache)
+  writeFileSync(
+    path.join(cache, "signalsurf-version-check.json"),
+    JSON.stringify({ version: "1.0.0", time: Date.now() })
+  )
+  const output = execFileSync(
+    process.execPath,
+    [
+      path.join(linked, "signalsurf/scripts/ensure-current.mjs"),
+      "--before-tool",
+    ],
+    {
+      env: { CLAUDE_PLUGIN_DATA: cache },
+      input: "fixture only",
+      encoding: "utf8",
+      timeout: 3000,
+    }
+  )
+  assert.deepEqual(JSON.parse(output), {})
 })
