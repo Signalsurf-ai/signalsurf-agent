@@ -485,7 +485,7 @@ code or host configuration, use the app's plugin update and start a new chat.
 The host's cached label can lag the files on disk. Refreshing guidance does
 not update the app, change an OAuth grant or repeat a product action.
 
-To get the new Claude Code integration from an older marketplace, update the
+To get the active-session fix from 0.13.0 or an older version, update the
 marketplace and the plugin once and reload plugins. Review the new hook when
 prompted. On a managed installation ask the administrator to refresh the source.
 If automatic checks are disabled or unavailable, the hosted connection still

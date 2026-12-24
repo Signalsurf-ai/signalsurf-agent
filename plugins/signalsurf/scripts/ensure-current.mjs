@@ -68,6 +68,7 @@ function sourceCheckout(root) {
 const raw = `https://raw.githubusercontent.com/${REPOSITORY}`
 const catalogPath = ".claude-plugin/https-marketplace.json"
 const releaseRoot = `https://github.com/${REPOSITORY}/releases/download/`
+const HOST_STATE = ".in_use"
 const MAX_FILES = 200
 const MAX_FILE = 524288
 const MAX_TOTAL = 8388608
@@ -110,6 +111,7 @@ function installedFiles(root) {
       const stats = lstatSync(file)
       if (stats.isSymbolicLink()) throw new Error("symlink_in_installation")
       if (stats.isDirectory()) {
+        if (name === HOST_STATE) continue
         walk(name)
         continue
       }
@@ -476,6 +478,17 @@ export async function ensureCurrent({
     backup = path.join(lock, `previous-${token}`)
     renameSync(root, backup)
     renameSync(staging, root)
+    const state = path.join(backup, HOST_STATE)
+    const hostState = lstatSync(state, { throwIfNoEntry: false })
+    if (hostState) {
+      const target = path.join(root, HOST_STATE)
+      if (
+        !hostState.isDirectory() ||
+        lstatSync(target, { throwIfNoEntry: false })
+      )
+        throw new Error("host_state_conflict")
+      renameSync(state, target)
+    }
     rememberCheck(cache, latestVersion)
     return result("updated", {
       previous_version: currentVersion,
