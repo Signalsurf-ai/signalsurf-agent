@@ -1070,3 +1070,120 @@ test("a symlinked host parent still runs the pre-call entrypoint", (t) => {
   )
   assert.deepEqual(JSON.parse(output), {})
 })
+
+test("the active host marker directory survives a verified update intact", async (t) => {
+  for (const active of [true, false]) {
+    const f = updaterFixture(t)
+    const state = path.join(f.installed, ".in_use")
+    mkdirSync(state)
+    const marker = path.join(state, "42")
+    if (active) writeFileSync(marker, "host-owned")
+    const before = statSync(state).ino
+    const result = await ensureCurrent({
+      root: f.installed,
+      hook: true,
+      fetchImpl: f.fetchImpl,
+    })
+    assert.equal(result.status, "updated")
+    assert.equal(statSync(state).ino, before)
+    assert.equal(existsSync(marker), active)
+    if (active) assert.equal(readFileSync(marker, "utf8"), "host-owned")
+    assert.equal(
+      JSON.parse(readFileSync(path.join(f.installed, "plugin.json"))).version,
+      "1.1.0"
+    )
+  }
+})
+
+test("only the root host directory is outside the package fingerprint", async (t) => {
+  for (const kind of ["file", "nested", "link", "extra"]) {
+    const f = updaterFixture(t)
+    const markerDir = path.join(f.installed, ".in_use")
+    if (kind === "link") fs.symlinkSync(f.directory, markerDir, "junction")
+    else if (kind === "file") writeFileSync(markerDir, "local")
+    else if (kind === "nested") {
+      mkdirSync(path.join(f.installed, "skills/.in_use"))
+      writeFileSync(path.join(f.installed, "skills/.in_use/local"), "local")
+    } else {
+      mkdirSync(markerDir)
+      writeFileSync(path.join(f.installed, "local"), "local")
+    }
+    const result = await ensureCurrent({
+      root: f.installed,
+      fetchImpl: f.fetchImpl,
+    })
+    assert.equal(
+      result.status,
+      kind === "link" ? "unavailable" : "modified_installation"
+    )
+    assert.equal(
+      JSON.parse(readFileSync(path.join(f.installed, "plugin.json"))).version,
+      "1.0.0"
+    )
+  }
+})
+
+test("leaves both copies recoverable if another process claims the active host directory", async (t) => {
+  const f = updaterFixture(t)
+  const state = path.join(f.installed, ".in_use")
+  mkdirSync(state)
+  writeFileSync(path.join(state, "42"), "first")
+  const move = fs.renameSync
+  const replacement = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === state) {
+      mkdirSync(state)
+      writeFileSync(path.join(state, "43"), "second")
+    }
+    return move(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await ensureCurrent({
+      root: f.installed,
+      hook: true,
+      fetchImpl: f.fetchImpl,
+    })
+    assert.equal(result.status, "recovery_required")
+    assert.equal(readFileSync(path.join(state, "43"), "utf8"), "second")
+    assert.equal(
+      readFileSync(
+        path.join(result.previous_installation, ".in_use", "42"),
+        "utf8"
+      ),
+      "first"
+    )
+  } finally {
+    replacement.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test("keeps host-owned state in place when the package swap rolls back", async (t) => {
+  const f = updaterFixture(t)
+  const marker = path.join(f.installed, ".in_use", "44")
+  mkdirSync(path.dirname(marker))
+  writeFileSync(marker, "active")
+  const move = fs.renameSync
+  const replacement = t.mock.method(fs, "renameSync", (from, to) => {
+    if (path.basename(from).startsWith("release-"))
+      throw new Error("simulated_swap_failure")
+    return move(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await ensureCurrent({
+      root: f.installed,
+      hook: true,
+      fetchImpl: f.fetchImpl,
+    })
+    assert.equal(result.status, "unavailable")
+    assert.equal(readFileSync(marker, "utf8"), "active")
+    assert.equal(
+      JSON.parse(readFileSync(path.join(f.installed, "plugin.json"))).version,
+      "1.0.0"
+    )
+  } finally {
+    replacement.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
