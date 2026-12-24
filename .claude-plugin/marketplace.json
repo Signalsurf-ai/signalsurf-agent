@@ -10,7 +10,25 @@
     {
       "name": "signalsurf",
       "source": "./plugins/signalsurf",
-      "description": "Access your Signalsurf workspace, Projects, and product tools from Claude."
+      "description": "Access your Signalsurf workspace, Projects, and product tools from Claude.",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "matcher": "^mcp__plugin_signalsurf_signalsurf__[A-Za-z0-9_-]+$",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "node",
+                "args": [
+                  "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-current.mjs",
+                  "--before-tool"
+                ],
+                "timeout": 12
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

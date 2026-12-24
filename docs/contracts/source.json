@@ -1,8 +1,8 @@
 {
   "url": "https://www.signalsurf.ai/.well-known/signalsurf-agent-contract.json",
   "productVersion": "0.6.0",
-  "observedAt": "2026-11-22",
-  "digest": "3c64402e1cc8a721aa695bd4e7010ce4c2ac85bd77641e9cf9abcca8e48864e1",
+  "observedAt": "2026-12-24",
+  "digest": "cadaf665e108e149d243c28b64a4ebe01baaa2446bd7db5ba7976ec2471701e5",
   "scope": "Public canonical snapshot; served read/write names and action partitions separately observed through authenticated read-only capability discovery. This does not establish installed-host behavior or execution.",
   "servedTools": {
     "table_views_read": {
@@ -109,7 +109,8 @@
         "voice_update_number",
         "voice_cancel_rental",
         "voice_cancel_order",
-        "update_settings"
+        "update_settings",
+        "marketing_sender"
       ]
     }
   }

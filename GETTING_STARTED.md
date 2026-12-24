@@ -464,18 +464,32 @@ the same name takes precedence; organization policy may restrict local imports.
 
 ## Updates on use
 
-Each request using a root or focused Skill checks the public guidance version.
-With Node.js 18+ and a writable installation, the bundled updater can replace
-the complete package from one verified commit. The agent reloads the relevant
-guidance before continuing. Failed checks preserve the installed package, and
-Git source checkouts are preserved. Managed hosts may load pinned public
-guidance without changing the installed package.
+The hosted MCP runs the current service on each call. A direct connection has
+no local Skill package to update. If a tool disappears, refresh the host's
+tool list or reconnect, then check the current action schema. Check the
+outcome of any earlier write before trying it again.
 
-Installations older than 0.7.1 need one host-managed update to receive this check.
-Start a fresh chat after that update. A host's cached version label, installed
-files and guidance loaded in a chat are separate observations. Raw MCP has no
-installed Skill package; OAuth grants and hosted MCP deployment are independent
-of guidance updates.
+The official Claude Code marketplace includes a check before its own SignalSurf
+MCP calls. It needs Node.js 18 or newer and permission to run plugin hooks. It
+never approves, blocks or rewrites a tool call. The bundled program
+ignores the tool input and sends only public file requests to GitHub. It reuses
+a successful check for up to five minutes when the host's plugin data directory
+is available. After a failed network check it waits a minute before trying again.
+Writing from supplied text works offline.
+
+Other hosts can run the bundled updater when a Skill is used. A newer release
+can replace an unchanged, writable installation after the updater verifies
+the existing package and the new archive against their public SHA-256 values.
+The check leaves source trees and local edits alone. For changes to executable
+code or host configuration, use the app's plugin update and start a new chat.
+The host's cached label can lag the files on disk. Refreshing guidance does
+not update the app, change an OAuth grant or repeat a product action.
+
+To get the new Claude Code integration from an older marketplace, update the
+marketplace and the plugin once and reload plugins. Review the new hook when
+prompted. On a managed installation ask the administrator to refresh the source.
+If automatic checks are disabled or unavailable, the hosted connection still
+uses the deployed service.
 
 ### Grok Bot still loads an older Skill
 
@@ -500,6 +514,9 @@ install, OAuth test, or proof of a published listing. UI labels and availability
 can change with app versions and organization settings.
 
 - [Claude plugins and bundled connectors](https://claude.com/docs/plugins/overview)
+- [Claude Code plugin tool hooks](https://code.claude.com/docs/en/hooks)
+- [Claude Code marketplace components](https://code.claude.com/docs/en/plugins/marketplace-reference)
+- [OpenAI plugin packaging and lifecycle hooks](https://developers.openai.com/plugins/build/plugins#bundled-mcp-servers-and-lifecycle-hooks)
 - [Claude Code installation](https://code.claude.com/docs/en/discover-plugins)
 - [Claude Code HTTPS hosting and archives](https://code.claude.com/docs/en/plugins/host-marketplace)
 - [OpenAI workspace import and desktop restrictions](https://developers.openai.com/codex/enterprise/plugin-management)

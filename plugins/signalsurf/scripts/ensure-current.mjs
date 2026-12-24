@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   rmdirSync,
@@ -15,8 +16,9 @@ import { hostname } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { zip } from "./zip.mjs"
+
 const REPOSITORY = "Signalsurf-ai/signalsurf-agent"
-const PREFIX = "plugins/signalsurf/"
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const MANIFESTS = [
   "plugin.json",
@@ -30,6 +32,7 @@ const REQUIRED = [
   ".mcp.json",
   "mcp.json",
   "scripts/ensure-current.mjs",
+  "scripts/zip.mjs",
   "skills/signalsurf/SKILL.md",
   "skills/signalsurf/references/operating-contract.md",
   "skills/signalsurf/references/freshness.md",
@@ -37,7 +40,11 @@ const REQUIRED = [
 
 function manifestVersion(contents) {
   const manifest = JSON.parse(contents)
-  if (manifest.name !== "signalsurf" || !VERSION.test(manifest.version))
+  if (
+    manifest.name !== "signalsurf" ||
+    typeof manifest.version !== "string" ||
+    !VERSION.test(manifest.version)
+  )
     throw new Error("invalid_plugin_manifest")
   return manifest.version
 }
@@ -51,13 +58,6 @@ function newer(candidate, current) {
   return false
 }
 
-function gitHash(bytes) {
-  return createHash("sha1")
-    .update(`blob ${bytes.length}\0`)
-    .update(bytes)
-    .digest("hex")
-}
-
 function sourceCheckout(root) {
   for (let current = root; ; current = path.dirname(current)) {
     if (existsSync(path.join(current, ".git"))) return true
@@ -65,52 +65,189 @@ function sourceCheckout(root) {
   }
 }
 
-function fingerprint(root, prefix = "") {
-  return readdirSync(path.join(root, prefix))
-    .sort()
-    .flatMap((name) => {
-      const relative = path.join(prefix, name)
-      const file = path.join(root, relative)
-      const stats = lstatSync(file)
-      if (stats.isSymbolicLink()) throw new Error("symlink_in_installation")
-      if (stats.isDirectory()) return fingerprint(root, relative)
-      if (!stats.isFile()) throw new Error("unsupported_installed_file")
-      return `${relative}:${gitHash(readFileSync(file))}`
-    })
-    .join("\n")
+const raw = `https://raw.githubusercontent.com/${REPOSITORY}`
+const catalogPath = ".claude-plugin/https-marketplace.json"
+const releaseRoot = `https://github.com/${REPOSITORY}/releases/download/`
+const MAX_FILES = 200
+const MAX_FILE = 524288
+const MAX_TOTAL = 8388608
+const MAX_ARCHIVE = MAX_TOTAL + 262144
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex")
+
+function catalogSource(bytes) {
+  const catalog = JSON.parse(bytes)
+  const entry = catalog.plugins?.[0]
+  const source = entry?.source
+  const url = source?.url
+  const version =
+    typeof url === "string" && url.startsWith(releaseRoot)
+      ? url.slice(releaseRoot.length).split("/")[0].slice(1)
+      : ""
+  if (
+    catalog.name !== "signalsurf" ||
+    catalog.plugins?.length !== 1 ||
+    entry?.name !== "signalsurf" ||
+    source?.source !== "archive" ||
+    !VERSION.test(version) ||
+    url !== `${releaseRoot}v${version}/signalsurf-${version}.zip` ||
+    !/^[a-f0-9]{64}$/.test(source.sha256)
+  )
+    throw new Error("invalid_release_catalog")
+  return { version, url, digest: source.sha256 }
 }
 
-function releaseFiles(tree) {
-  if (tree.truncated || !Array.isArray(tree.tree))
-    throw new Error("incomplete_release_tree")
-  const files = tree.tree.filter(
-    (entry) => entry.path?.startsWith(PREFIX) && entry.type !== "tree"
-  )
-  if (files.length === 0 || files.length > 200)
-    throw new Error("invalid_release_file_count")
+function installedFiles(root) {
+  const files = []
+  let total = 0
+  function walk(prefix) {
+    const dir = path.join(root, prefix)
+    const names = readdirSync(dir)
+    if (!names.length || names.length > MAX_FILES || prefix.length > 512)
+      throw new Error("unsupported_installed_file")
+    for (const part of names) {
+      const name = path.posix.join(prefix, part)
+      const file = path.join(root, name)
+      const stats = lstatSync(file)
+      if (stats.isSymbolicLink()) throw new Error("symlink_in_installation")
+      if (stats.isDirectory()) {
+        walk(name)
+        continue
+      }
+      total += stats.size
+      if (
+        !stats.isFile() ||
+        stats.size > MAX_FILE ||
+        total > MAX_TOTAL ||
+        files.length >= MAX_FILES
+      )
+        throw new Error("unsupported_installed_file")
+      files.push({ name, bytes: readFileSync(file) })
+    }
+  }
+  walk("")
+  return files
+}
+
+function releaseFiles(bytes) {
+  const files = []
   const names = new Set()
-  let totalSize = 0
-  for (const file of files) {
-    const name = file.path.slice(PREFIX.length)
+  let at = 0,
+    total = 0
+  while (at + 30 <= bytes.length && bytes.readUInt32LE(at) === 0x04034b50) {
+    const size = bytes.readUInt32LE(at + 18)
+    const length = bytes.readUInt16LE(at + 26)
+    const start = at + 30 + length
+    const end = start + size
+    const name = bytes.toString("utf8", at + 30, start)
+    total += size
     if (
-      !name ||
-      name.split("/").some((part) => !part || part === "." || part === "..") ||
-      /[\\\x00-\x1f\x7f]/.test(name) ||
-      names.has(name) ||
-      file.type !== "blob" ||
-      !["100644", "100755"].includes(file.mode) ||
-      !/^[a-f0-9]{40}$/.test(file.sha) ||
-      !Number.isInteger(file.size) ||
-      file.size < 0 ||
-      file.size > 524288
+      files.length >= MAX_FILES ||
+      length > 512 ||
+      size > MAX_FILE ||
+      total > MAX_TOTAL ||
+      end > bytes.length ||
+      bytes.readUInt16LE(at + 8) !== 0 ||
+      !/^[a-zA-Z0-9._/-]+$/.test(name) ||
+      name
+        .split("/")
+        .some(
+          (part) =>
+            !part ||
+            part === "." ||
+            part === ".." ||
+            part.toLowerCase() === ".git"
+        ) ||
+      names.has(name.toLowerCase())
     )
       throw new Error("invalid_release_file")
-    names.add(name)
-    totalSize += file.size
+    names.add(name.toLowerCase())
+    files.push({ name, bytes: bytes.subarray(start, end) })
+    at = end
   }
-  if (totalSize > 8388608 || REQUIRED.some((name) => !names.has(name)))
+  if (REQUIRED.some((name) => !files.some((file) => file.name === name)))
     throw new Error("incomplete_release_package")
+  if (!zip(files).equals(bytes)) throw new Error("invalid_release_archive")
   return files
+}
+
+export function passiveSkillFile(name, text) {
+  const entry = /^skills\/([a-z-]+)\/SKILL\.md$/.exec(name)
+  if (/!\s*\x60|(?:\x60{3}|~{3})[ \t]*!/.test(text)) return false
+  if (!entry)
+    return /^skills\/[a-z-]+\/references\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.md$/.test(
+      name
+    )
+  const header =
+    /^---\r?\nname: ([a-z-]+)\r?\ndescription: [A-Za-z][^\r\n\u0085\u2028\u2029]*\r?\n---(?:\r?\n|$)/.exec(
+      text
+    )
+  return header?.[1] === entry[1]
+}
+
+function runtimeFiles(files) {
+  return new Map(
+    files
+      .filter(({ name, bytes }) => {
+        if (
+          ["LICENSE", "NOTICE", "README.md", "assets/icon.png"].includes(name)
+        )
+          return false
+        if (/^skills\/[a-z-]+\/assets\/icon\.png$/.test(name)) return false
+        return (
+          !name.endsWith(".md") ||
+          !passiveSkillFile(name, bytes.toString("utf8"))
+        )
+      })
+      .map(({ name, bytes }) => {
+        if (!MANIFESTS.includes(name)) return [name, sha256(bytes)]
+        const manifest = JSON.parse(bytes)
+        delete manifest.version
+        return [name, sha256(JSON.stringify(manifest))]
+      })
+  )
+}
+
+function cachePath(cacheDir) {
+  if (!cacheDir || !path.isAbsolute(cacheDir)) return
+  try {
+    if (!existsSync(cacheDir))
+      mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
+    if (lstatSync(cacheDir).isDirectory())
+      return path.join(cacheDir, "signalsurf-version-check.json")
+  } catch {}
+}
+
+function recentlyChecked(file, version) {
+  if (!file) return false
+  try {
+    const info = lstatSync(file)
+    if (!info.isFile() || info.size > 256) return false
+    const last = JSON.parse(readFileSync(file, "utf8"))
+    const age = Date.now() - last.time
+    return (
+      last.version === version &&
+      age >= 0 &&
+      age < (last.failed ? 60_000 : 300_000)
+    )
+  } catch {
+    return false
+  }
+}
+
+function rememberCheck(file, version, failed = false) {
+  if (!file) return
+  const temp = `${file}.${randomUUID()}`
+  try {
+    writeFileSync(temp, JSON.stringify({ version, time: Date.now(), failed }), {
+      flag: "wx",
+      mode: 0o600,
+    })
+    renameSync(temp, file)
+  } catch {
+    try {
+      rmSync(temp, { force: true })
+    } catch {}
+  }
 }
 
 function removeGeneration(lock, token) {
@@ -204,10 +341,13 @@ function acquireLock(lock, token) {
 export async function ensureCurrent({
   root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
   fetchImpl = fetch,
+  hook = false,
+  cacheDir,
 } = {}) {
   const token = randomUUID()
   let recoveredPrevious
   let currentVersion
+  let cache
   let latestVersion
   let lock
   let ownedLock = false
@@ -226,15 +366,27 @@ export async function ensureCurrent({
       : {}),
     ...extra,
   })
-  const request = async (url, limit) => {
-    const response = await fetchImpl(url, {
-      signal: AbortSignal.timeout(20000),
-      redirect: "error",
+  const request = async (url, limit, archive = false) => {
+    const options = {
+      signal: AbortSignal.timeout(hook ? (archive ? 5000 : 2000) : 15000),
+      redirect: archive ? "manual" : "error",
       headers: {
-        Accept: "application/vnd.github+json",
+        Accept: archive ? "application/octet-stream" : "application/json",
         "Cache-Control": "no-cache",
       },
-    })
+    }
+    let response = await fetchImpl(url, options)
+    if (archive && response.status === 302) {
+      await response.body?.cancel()
+      const target = new URL(response.headers.get("location"))
+      if (
+        target.origin !== "https://release-assets.githubusercontent.com" ||
+        target.username ||
+        target.password
+      )
+        throw new Error("invalid_release_redirect")
+      response = await fetchImpl(target.href, { ...options, redirect: "error" })
+    }
     if (!response.ok) throw new Error(`release_http_${response.status}`)
     const reader = response.body?.getReader()
     if (!reader) throw new Error("empty_release_response")
@@ -252,9 +404,13 @@ export async function ensureCurrent({
     }
     return Buffer.concat(chunks)
   }
+  const catalog = async (ref) =>
+    catalogSource(await request(`${raw}/${ref}/${catalogPath}`, 65536))
   try {
     root = path.resolve(root)
     lock = path.join(path.dirname(root), `.${path.basename(root)}.update-lock`)
+    if (existsSync(lock) && !lstatSync(lock).isDirectory())
+      return result("update_in_progress")
     recoveredPrevious = reclaimAbandonedLock(lock)
     if (!existsSync(root) && recoveredPrevious)
       return result("recovery_required", {
@@ -262,87 +418,78 @@ export async function ensureCurrent({
       })
     if (lstatSync(root).isSymbolicLink())
       throw new Error("symlink_install_root")
-    currentVersion = manifestVersion(
-      readFileSync(path.join(root, "plugin.json"))
-    )
-    latestVersion = manifestVersion(
-      await request(
-        `https://raw.githubusercontent.com/${REPOSITORY}/main/${PREFIX}plugin.json`,
-        65536
-      )
-    )
-    if (!newer(latestVersion, currentVersion)) return result("current")
-    if (sourceCheckout(root)) return result("source_checkout")
-    const reference = JSON.parse(
-      await request(
-        `https://api.github.com/repos/${REPOSITORY}/git/ref/heads/main`,
-        65536
-      )
-    ).object
-    const commit = reference?.type === "commit" ? reference.sha : null
-    if (!/^[a-f0-9]{40}$/.test(commit))
-      throw new Error("invalid_release_commit")
-    const rawUrl = (name) =>
-      `https://raw.githubusercontent.com/${REPOSITORY}/${commit}/${PREFIX}${name.split("/").map(encodeURIComponent).join("/")}`
-    const manifest = await request(rawUrl("plugin.json"), 65536)
-    latestVersion = manifestVersion(manifest)
-    if (!newer(latestVersion, currentVersion))
-      return result("current", { release_commit: commit })
+    const installedVersion = () =>
+      manifestVersion(readFileSync(path.join(root, "plugin.json")))
+    currentVersion = installedVersion()
+    cache = hook ? cachePath(cacheDir) : undefined
+    if (recentlyChecked(cache, currentVersion))
+      return result("recently_checked")
+    const latest = await catalog("main")
+    latestVersion = latest.version
+    if (!newer(latestVersion, currentVersion)) {
+      rememberCheck(cache, currentVersion)
+      return result("current")
+    }
+    const preserve = (status) => {
+      rememberCheck(cache, currentVersion)
+      return result(status)
+    }
+    if (sourceCheckout(root) || sourceCheckout(realpathSync(root)))
+      return preserve("source_checkout")
     ownedLock = acquireLock(lock, token)
     if (!ownedLock) return result("update_in_progress")
-    const original = fingerprint(root)
-    currentVersion = manifestVersion(
-      readFileSync(path.join(root, "plugin.json"))
+    currentVersion = installedVersion()
+    if (!newer(latestVersion, currentVersion)) return result("current")
+    const previous = await catalog(`v${currentVersion}`)
+    const files = installedFiles(root)
+    if (
+      previous.version !== currentVersion ||
+      sha256(zip(files)) !== previous.digest
     )
-    if (!newer(latestVersion, currentVersion))
-      return result("current", { release_commit: commit })
-    const tree = JSON.parse(
-      await request(
-        `https://api.github.com/repos/${REPOSITORY}/git/trees/${commit}?recursive=1`,
-        1048576
-      )
-    )
-    const files = releaseFiles(tree)
-    staging = mkdtempSync(path.join(lock, `release-${token}-`))
-    for (let start = 0; start < files.length; start += 5) {
-      const downloaded = await Promise.allSettled(
-        files.slice(start, start + 5).map(async (file) => {
-          const name = file.path.slice(PREFIX.length)
-          const bytes = await request(rawUrl(name), 524288)
-          if (bytes.length !== file.size || gitHash(bytes) !== file.sha)
-            throw new Error("release_integrity_mismatch")
-          const target = path.join(staging, name)
-          mkdirSync(path.dirname(target), { recursive: true })
-          writeFileSync(target, bytes, {
-            flag: "wx",
-            mode: file.mode === "100755" ? 0o755 : 0o644,
-          })
-        })
-      )
-      const failed = downloaded.find((entry) => entry.status === "rejected")
-      if (failed) throw failed.reason
-    }
+      return preserve("modified_installation")
+    const bytes = await request(latest.url, MAX_ARCHIVE, true)
+    if (sha256(bytes) !== latest.digest)
+      throw new Error("release_integrity_mismatch")
+    const next = releaseFiles(bytes)
     for (const name of MANIFESTS) {
       if (
-        manifestVersion(readFileSync(path.join(staging, name))) !==
+        manifestVersion(next.find((file) => file.name === name).bytes) !==
         latestVersion
       )
         throw new Error("release_version_mismatch")
     }
-    if (fingerprint(root) !== original)
+    const before = runtimeFiles(files)
+    const after = runtimeFiles(next)
+    if (
+      before.size !== after.size ||
+      [...before].some(([name, digest]) => after.get(name) !== digest)
+    )
+      return preserve("host_update_required")
+    staging = mkdtempSync(path.join(lock, `release-${token}-`))
+    for (const { name, bytes } of next) {
+      const target = path.join(staging, name)
+      mkdirSync(path.dirname(target), { recursive: true })
+      writeFileSync(target, bytes, { flag: "wx", mode: 0o644 })
+    }
+    if (sha256(zip(installedFiles(root))) !== previous.digest)
       throw new Error("installation_changed_during_update")
     backup = path.join(lock, `previous-${token}`)
     renameSync(root, backup)
     renameSync(staging, root)
+    rememberCheck(cache, latestVersion)
     return result("updated", {
       previous_version: currentVersion,
       current_version: latestVersion,
       installed_version: latestVersion,
       update_available: false,
-      release_commit: commit,
+      archive_sha256: latest.digest,
       reload_required: true,
     })
   } catch (error) {
+    if (backup && existsSync(backup) && existsSync(root)) {
+      ownedLock = false
+      return result("recovery_required", { previous_installation: backup })
+    }
     if (backup && existsSync(backup) && !existsSync(root)) {
       try {
         renameSync(backup, root)
@@ -355,17 +502,47 @@ export async function ensureCurrent({
     const reason = /^[a-z_]+(?:_\d+)?$/.test(message)
       ? message
       : "update_unavailable"
+    if (currentVersion) rememberCheck(cache, currentVersion, true)
     return result("unavailable", { reason })
   } finally {
     if (ownedLock) removeGeneration(lock, token)
   }
 }
 
+export function hookResult(result) {
+  if (
+    ["current", "recently_checked", "update_in_progress"].includes(
+      result.status
+    )
+  )
+    return {}
+  const additionalContext =
+    result.status === "updated"
+      ? `SignalSurf Skills updated to ${result.installed_version}. Re-read the installed guidance for subsequent work. Never repeat a call just because guidance changed.`
+      : result.status === "host_update_required"
+        ? "SignalSurf has a new integration version. Use your host's plugin update for changed code or settings. Existing permissions are unchanged."
+        : result.status === "recovery_required"
+          ? "SignalSurf local package recovery is required. Preserve the previous installation and use live tool discovery."
+          : "SignalSurf could not automatically refresh its Skills. Use live tool discovery. Keep any existing source checkout or local edits."
+  return {
+    hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext },
+  }
+}
+
 if (
   process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  existsSync(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
 ) {
-  const result = await ensureCurrent()
-  process.stdout.write(`${JSON.stringify(result)}\n`)
-  if (!["current", "updated"].includes(result.status)) process.exitCode = 1
+  const hook = process.argv[2] === "--before-tool"
+  const result = await ensureCurrent({
+    root: path.resolve(path.dirname(process.argv[1]), ".."),
+    hook,
+    cacheDir: process.env.CLAUDE_PLUGIN_DATA,
+  })
+  process.stdout.write(
+    `${JSON.stringify(hook ? hookResult(result) : result)}\n`
+  )
+  if (!hook && !["current", "updated"].includes(result.status))
+    process.exitCode = 1
 }

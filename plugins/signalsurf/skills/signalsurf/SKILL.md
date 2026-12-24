@@ -5,7 +5,7 @@ description: Route SignalSurf work when the desired outcome spans domains or is 
 
 # Working with SignalSurf
 
-Before every request using this Skill, follow [version check and automatic update](references/freshness.md). Read the [shared operating contract](references/operating-contract.md) unless already loaded; it owns member authority, context, confirmation, exact retries and result routing.
+For product work, follow [version check and automatic update](references/freshness.md). Standalone writing from supplied text can start immediately. Read the [shared operating contract](references/operating-contract.md) unless already loaded. It owns member authority, context, confirmation, exact retries and result routing.
 
 Select the requested outcome, not a tool's technical family. Use live `find_capabilities` for exact schemas; no Skill or Project context expands authorization. Load only the matching procedure and its conditional references. Direct focused entry remains valid.
 

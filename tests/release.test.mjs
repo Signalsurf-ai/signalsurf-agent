@@ -5,8 +5,8 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import test from "node:test"
 import { ROOT, versionIssues } from "../scripts/check.mjs"
-import { activate, assertRemote, build, githubRemote, inspect, prepare, releasePresentation, REPO, revise, stage, verify } from "../scripts/release.mjs"
-import { crc32, zip } from "../scripts/zip.mjs"
+import { activate, assertCommittedCatalog, assertRemote, build, githubRemote, inspect, prepare, releasePresentation, REPO, revise, stage, verify } from "../scripts/release.mjs"
+import { crc32, zip } from "../plugins/signalsurf/scripts/zip.mjs"
 
 function repository(t) {
   const directory = mkdtempSync(path.join(tmpdir(), "signalsurf-release-test-")), root = path.join(directory, "repo")
@@ -139,6 +139,25 @@ test("preparation binds one commit and reproduces exact archive and license byte
   assert.throws(() => verify({ directory: out, candidate: "a".repeat(40), root: f.root }), /does not match/)
   writeFileSync(path.join(out, "SHA256SUMS"), "tampered")
   assert.throws(() => verify({ directory: out, root: f.root }), /artifact mismatch/)
+})
+
+test("the catalog check rejects an old URL, hash or pre-call hook before publication", t => {
+  const f = releaseCandidate(t), built = build(f.candidate, f.root)
+  assert.doesNotThrow(() => assertCommittedCatalog(built))
+  const entry = JSON.parse(built.committedCatalog).plugins[0]
+  const pre = entry.hooks.PreToolUse
+  assert.equal(pre.length, 1)
+  const matcher = new RegExp(pre[0].matcher)
+  assert.ok(matcher.test("mcp__plugin_signalsurf_signalsurf__get_workspace_context"))
+  for (const other of ["Bash", "mcp__other__read", "mcp__plugin_signalsurf_other__read", "mcp__signalsurf__read"])
+    assert.equal(matcher.test(other), false)
+  assert.deepEqual(pre[0].hooks, [{type:"command",command:"node",args:["${CLAUDE_PLUGIN_ROOT}/scripts/ensure-current.mjs", "--before-tool"],timeout:12}])
+  for (const mutate of [entry => entry.source.url = "old", entry => entry.source.sha256 = "0".repeat(64), entry => delete entry.hooks]) {
+    const catalog = JSON.parse(built.committedCatalog)
+    mutate(catalog.plugins[0])
+    const committedCatalog = Buffer.from(JSON.stringify(catalog, null, 2) + "\n")
+    assert.throws(() => assertCommittedCatalog({...built, committedCatalog}), /catalog does not match/)
+  }
 })
 
 test("preparing from a source missing the installed license fails", t => {

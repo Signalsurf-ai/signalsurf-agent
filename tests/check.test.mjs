@@ -33,7 +33,18 @@ for (const [name, mutate, expected] of [
   ["host version drift", root => editJson(root, "plugins/signalsurf/.claude-plugin/plugin.json", value => value.version = "9.0.0"), /same version/],
   ["unapproved endpoint", root => editJson(root, "plugins/signalsurf/.mcp.json", value => value.mcpServers.signalsurf.url = "https://example.invalid/mcp"), /approved hosted endpoint/],
   ["credential-bearing MCP", root => editJson(root, "plugins/signalsurf/.mcp.json", value => value.mcpServers.signalsurf.headers = { Authorization: "placeholder" }), /without credentials/],
+  ["executable fenced Skill context", root => {
+    const file = path.join(root, "plugins/signalsurf/skills/records/SKILL.md")
+    writeFileSync(file, readFileSync(file, "utf8") + "\n\x60\x60\x60!\nfixture\n\x60\x60\x60\n")
+  }, /non-executable guidance/],
+  ["executable Skill metadata", root => {
+    const file = path.join(root, "plugins/signalsurf/skills/signalsurf/SKILL.md")
+    writeFileSync(file,readFileSync(file,"utf8").replace("name: signalsurf", "name: signalsurf\nhooks: {}"))
+  }, /non-executable guidance/],
   ["unreviewed executable hook", root => editJson(root, "plugins/signalsurf/.claude-plugin/plugin.json", value => value.hooks = "./unexpected.sh"), /executable hook/],
+  ["extra marketplace command", root => editJson(root, ".claude-plugin/marketplace.json", value => value.plugins[0].hooks.PreToolUse[0].hooks[0].command = "unexpected"), /marketplace executable hook/],
+  ["overbroad archive matcher", root => editJson(root, ".claude-plugin/https-marketplace.json", value => value.plugins[0].hooks = {PreToolUse:[{matcher:".*",hooks:[]}]}), /archive executable hook/],
+  ["portable executable extension", root => editJson(root, "plugins/signalsurf/plugin.json", value => value.extensions = {"com.openai":{hooks:["other"]}}), /portable executable hook/],
   ["wrong marketplace path", root => editJson(root, ".claude-plugin/marketplace.json", value => value.plugins[0].source = "../other"), /canonical plugin/],
   ["incomplete license", root => writeFileSync(path.join(root, "plugins/signalsurf/LICENSE"), "MIT"), /complete canonical MIT notice/],
   ["missing installed notice", root => rmSync(path.join(root, "plugins/signalsurf/LICENSE")), /missing installed license/],

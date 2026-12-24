@@ -5,7 +5,7 @@ description: Write, review or rewrite grounded email, LinkedIn, X and other soci
 
 # Signalsurf Writing
 
-Before every request using this Skill, follow [version check and automatic update](../signalsurf/references/freshness.md), then use the current guidance.
+When writing from supplied text, use this Skill immediately without a network check. Before accessing SignalSurf product data, follow [version check and automatic update](../signalsurf/references/freshness.md).
 
 Read the [shared operating contract](../signalsurf/references/operating-contract.md) before accessing Signalsurf resources unless already loaded. Writing guidance grants no data access, paid research, send or publication authority. Standalone prose with supplied context needs no Workspace or Project mutation.
 
