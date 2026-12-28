@@ -10,6 +10,9 @@ unreconciled retry. This proves those fixture boundaries, not agent behavior.
 [contract snapshot](../docs/contracts/agent-contract.json). Its
 [source record](../docs/contracts/source.json) stores the public URL, observed
 date, digest and separately observed served read/write action partitions.
+The current snapshot must declare the same split names, canonical owners and
+action sets under `servedAs`. Discovery order can differ. Historical tag
+comparisons still check recorded partitions for snapshots that predate this field.
 `node scripts/check-agent-contract.mjs` recomputes the snapshot digest, checks
 partition coverage, requires an exact fixture projection and scans shipped
 Markdown for retired tools, explicit dotted/singular-action references and

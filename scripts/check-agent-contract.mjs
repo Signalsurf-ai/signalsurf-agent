@@ -18,12 +18,31 @@ export function contractDigest(snapshot) {
   return digest
 }
 
-export function contractIndex(snapshot, source) {
+function checkServedTools(tools, observed) {
+  const names = new Set()
+  for (const tool of tools) {
+    if (!Object.hasOwn(tool, "servedAs")) continue
+    assert(Array.isArray(tool.servedAs) && tool.servedAs.length, `Invalid served tools for ${tool.name}`)
+    for (const { name, actions } of tool.servedAs) {
+      assert(!names.has(name), `Duplicate served tool ${name}`)
+      names.add(name)
+      const record = observed[name]
+      assert.equal(record?.canonical, tool.name, `Missing or mismatched served tool ${name}`)
+      assert.deepEqual(actions.toSorted(), record.actions.toSorted(), `Mismatched served actions for ${name}`)
+    }
+  }
+  assert.deepEqual(names, new Set(Object.keys(observed)), "Unexpected served tools in discovery")
+}
+
+export function contractIndex(snapshot, source, { historical = false } = {}) {
   const digest = contractDigest(snapshot)
   assert.equal(source.url, CONTRACT_URL, "Unexpected product contract URL")
   assert.equal(source.digest, digest, "Pinned source digest mismatch")
   const index = new Map(snapshot.tools.map(tool => [tool.name, (tool.actions ?? []).map(action => action.name)]))
   assert.equal(index.size, snapshot.tools.length, "Duplicate canonical tool")
+  if (!historical || snapshot.tools.some(tool => Object.hasOwn(tool, "servedAs"))) {
+    checkServedTools(snapshot.tools, source.servedTools)
+  }
   const partitions = new Map()
   for (const [name, served] of Object.entries(source.servedTools)) {
     assert(index.has(served.canonical), `Unknown canonical tool ${served.canonical}`)
@@ -83,6 +102,8 @@ export function checkAgentContract(root = ROOT) {
   const index = contractIndex(snapshot, source)
   const fixture = read("evals/capability-fixture.json")
   assert.equal(fixture.provenance.kind, "published-agent-contract")
+  assert.equal(fixture.provenance.url, source.url)
+  assert.equal(fixture.provenance.observedAt, source.observedAt)
   assert.equal(fixture.provenance.snapshotDigest, source.digest)
   assert.deepEqual(fixture.capabilities, capabilityProjection(index), "Capability fixture drifted from the public snapshot")
   const issues = walk(root, "plugins/signalsurf/skills")

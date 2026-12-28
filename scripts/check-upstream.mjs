@@ -17,7 +17,7 @@ export function compareProduct({ plugin, pin, pinnedSnapshot, snapshot, productV
     plugin, pinnedProduct: { version: null, digest: null }, upstream: { version: productVersion, digest },
     changedTools: null, retiredChanged: null,
   }
-  contractIndex(pinnedSnapshot, pin)
+  contractIndex(pinnedSnapshot, pin, { historical: true })
   if (pin.productVersion !== undefined) assert(SEMVER.test(pin.productVersion), "Invalid pinned product version")
   const before = new Map(pinnedSnapshot.tools.map(tool => [tool.name, tool]))
   const after = new Map(snapshot.tools.map(tool => [tool.name, tool]))

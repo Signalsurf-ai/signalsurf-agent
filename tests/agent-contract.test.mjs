@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import test from "node:test"
@@ -8,6 +9,14 @@ import { checkAgentContract, contractIndex, guidanceIssues } from "../scripts/ch
 const read = file => JSON.parse(readFileSync(resolve(ROOT, file), "utf8"))
 const snapshot = read("docs/contracts/agent-contract.json")
 const source = read("docs/contracts/source.json")
+
+function revisedContract(change) {
+  const copy = structuredClone(snapshot)
+  change(copy.tools)
+  const { version, tools, retired } = copy
+  copy.digest = createHash("sha256").update(JSON.stringify({ version, tools, retired })).digest("hex")
+  return [copy, { ...source, digest: copy.digest }]
+}
 
 test("customer guidance and synthetic procedure names use the pinned public contract", () => {
   assert.equal(checkAgentContract().digest, snapshot.digest)
@@ -37,6 +46,42 @@ test("served aliases cannot invent, omit or overlap canonical actions", () => {
   }
 })
 
+test("a whole read and write pair cannot disappear from discovery", () => {
+  const changed = structuredClone(source)
+  delete changed.servedTools.workflow_run_read
+  delete changed.servedTools.workflow_run_write
+  assert.throws(() => contractIndex(snapshot, changed), /workflow_run_read/)
+})
+
+test("the declared split must match the independently observed tools", () => {
+  for (const change of [
+    tool => tool.servedAs.pop(),
+    tool => tool.servedAs.push(tool.servedAs[0]),
+    tool => tool.servedAs[0].actions.pop(),
+    tool => tool.servedAs[0].name = "another_read",
+  ]) {
+    const pair = revisedContract(tools => change(tools.find(tool => tool.name === "workflow_run")))
+    assert.throws(() => contractIndex(...pair), /served/i)
+  }
+})
+
+test("an unordered discovery response still covers the published actions", () => {
+  const reversed = structuredClone(source)
+  reversed.servedTools.workflow_run_read.actions.reverse()
+  assert.deepEqual(contractIndex(snapshot, reversed).get("workflow_run_read"), reversed.servedTools.workflow_run_read.actions)
+})
+
+test("only historical comparisons can use partitions recorded before servedAs", async () => {
+  const { compareProduct } = await import("../scripts/check-upstream.mjs")
+  const [pinnedSnapshot, pin] = revisedContract(tools => tools.forEach(tool => delete tool.servedAs))
+  assert.throws(() => contractIndex(pinnedSnapshot, pin), /served/i)
+  const pair = { plugin: { version: "0.13.1" }, pin, pinnedSnapshot, snapshot, productVersion: source.productVersion }
+  assert.deepEqual(compareProduct(pair).differences, ["contract-changed"])
+  pin.servedTools = structuredClone(pin.servedTools)
+  pin.servedTools.workflow_run_read.actions.pop()
+  assert.throws(() => compareProduct(pair), /Incomplete served actions/)
+})
+
 test("retired readers, retired actions and invalid served actions are rejected", () => {
   const index = contractIndex(snapshot, source)
   for (const text of [
@@ -53,7 +98,6 @@ test("retired readers, retired actions and invalid served actions are rejected",
 
 test("product drift identifies contract, version and historical gaps independently", async () => {
   const { compareProduct } = await import("../scripts/check-upstream.mjs")
-  const { createHash } = await import("node:crypto")
   const plugin = { version: "0.10.0", commit: "a".repeat(40) }
   const base = { plugin, pin: source, pinnedSnapshot: snapshot, snapshot, productVersion: source.productVersion }
   assert.equal(compareProduct(base).status, "baseline-match")
@@ -66,10 +110,8 @@ test("product drift identifies contract, version and historical gaps independent
   assert.equal(unbound.pinnedProduct.digest, null)
   assert.equal(unbound.changedTools, null)
   assert.throws(() => compareProduct({ ...base, pin: null }), /Incomplete pinned product contract/)
-  const changed = structuredClone(snapshot)
-  changed.tools[0].description += " New policy."
-  assert.throws(() => compareProduct({ ...base, snapshot: changed }), /digest mismatch/)
-  changed.digest = createHash("sha256").update(JSON.stringify({ version: changed.version, tools: changed.tools, retired: changed.retired })).digest("hex")
+  const [changed] = revisedContract(tools => { tools[0].description += " New policy." })
+  assert.throws(() => compareProduct({ ...base, snapshot: { ...changed, digest: snapshot.digest } }), /digest mismatch/)
   const report = compareProduct({ ...base, snapshot: changed })
   assert.deepEqual(report.differences, ["contract-changed"])
   assert.deepEqual(report.changedTools, [changed.tools[0].name])
