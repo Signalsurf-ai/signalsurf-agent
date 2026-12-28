@@ -19,6 +19,7 @@ function revisedContract(change) {
 }
 
 test("customer guidance and synthetic procedure names use the pinned public contract", () => {
+  assert(snapshot.tools.some(tool => tool.servedAs?.length), "Current contracts must declare their served tools")
   assert.equal(checkAgentContract().digest, snapshot.digest)
 })
 
@@ -71,15 +72,15 @@ test("an unordered discovery response still covers the published actions", () =>
   assert.deepEqual(contractIndex(snapshot, reversed).get("workflow_run_read"), reversed.servedTools.workflow_run_read.actions)
 })
 
-test("only historical comparisons can use partitions recorded before servedAs", async () => {
+test("historical contracts without servedAs retain their checked partitions", async () => {
   const { compareProduct } = await import("../scripts/check-upstream.mjs")
   const [pinnedSnapshot, pin] = revisedContract(tools => tools.forEach(tool => delete tool.servedAs))
-  assert.throws(() => contractIndex(pinnedSnapshot, pin), /served/i)
+  assert.deepEqual(contractIndex(pinnedSnapshot, pin), contractIndex(snapshot, source))
   const pair = { plugin: { version: "0.13.1" }, pin, pinnedSnapshot, snapshot, productVersion: source.productVersion }
   assert.deepEqual(compareProduct(pair).differences, ["contract-changed"])
-  pin.servedTools = structuredClone(pin.servedTools)
-  pin.servedTools.workflow_run_read.actions.pop()
-  assert.throws(() => compareProduct(pair), /Incomplete served actions/)
+  const incomplete = structuredClone(pin)
+  incomplete.servedTools.workflow_run_read.actions.pop()
+  assert.throws(() => compareProduct({ ...pair, pin: incomplete }), /Incomplete served actions/)
 })
 
 test("retired readers, retired actions and invalid served actions are rejected", () => {

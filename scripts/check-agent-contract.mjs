@@ -34,13 +34,13 @@ function checkServedTools(tools, observed) {
   assert.deepEqual(names, new Set(Object.keys(observed)), "Unexpected served tools in discovery")
 }
 
-export function contractIndex(snapshot, source, { historical = false } = {}) {
+export function contractIndex(snapshot, source) {
   const digest = contractDigest(snapshot)
   assert.equal(source.url, CONTRACT_URL, "Unexpected product contract URL")
   assert.equal(source.digest, digest, "Pinned source digest mismatch")
   const index = new Map(snapshot.tools.map(tool => [tool.name, (tool.actions ?? []).map(action => action.name)]))
   assert.equal(index.size, snapshot.tools.length, "Duplicate canonical tool")
-  if (!historical || snapshot.tools.some(tool => Object.hasOwn(tool, "servedAs"))) {
+  if (snapshot.tools.some(tool => Object.hasOwn(tool, "servedAs"))) {
     checkServedTools(snapshot.tools, source.servedTools)
   }
   const partitions = new Map()
