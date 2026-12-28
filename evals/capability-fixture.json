@@ -3,9 +3,9 @@
   "provenance": {
     "kind": "published-agent-contract",
     "url": "https://www.signalsurf.ai/.well-known/signalsurf-agent-contract.json",
-    "snapshotDigest": "cadaf665e108e149d243c28b64a4ebe01baaa2446bd7db5ba7976ec2471701e5",
-    "observedAt": "2026-12-24",
-    "scope": "Names and actions projected from the public canonical snapshot plus separately observed served read/write partitions. Not live input validation or an execution assertion."
+    "snapshotDigest": "d70fb51d869cb60e8f9ec7a116d9b70cd173b2f30e658e12ac56f5ba26069a8e",
+    "observedAt": "2026-12-28",
+    "scope": "Projected names and actions from the reviewed contract and its read and write interfaces. Verify live schemas and execution separately."
   },
   "capabilities": {
     "workspace_query": {
@@ -771,6 +771,7 @@
       "actions": [
         "purchase_services",
         "warmup_allocations",
+        "marketing_sender",
         "create_mailboxes",
         "set_domain_autorenew",
         "save_group",
@@ -779,8 +780,7 @@
         "voice_update_number",
         "voice_cancel_rental",
         "voice_cancel_order",
-        "update_settings",
-        "marketing_sender"
+        "update_settings"
       ]
     }
   }
